@@ -3144,8 +3144,11 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
     memory_layers layers = get_memory_layers(params, cparams);
 
     const llama_tea_config tea_cfg = llama_tea_resolve_config(hparams);
+    const uint32_t tea_per_seq_phys = tea_cfg.physical_kv_size(std::max<uint32_t>(cparams.n_ubatch, cparams.n_batch));
     const uint32_t attn_kv_size = tea_cfg.enabled
-        ? std::min<uint32_t>(cparams.n_ctx_seq, tea_cfg.physical_kv_size(std::max<uint32_t>(cparams.n_ubatch, cparams.n_batch)))
+        ? (cparams.kv_unified
+            ? (uint32_t) std::min<uint64_t>(cparams.n_ctx_seq, (uint64_t) tea_per_seq_phys * std::max<uint32_t>(1u, cparams.n_seq_max))
+            : std::min<uint32_t>(cparams.n_ctx_seq, tea_per_seq_phys))
         : cparams.n_ctx_seq;
 
     if (tea_cfg.enabled) {
@@ -3192,6 +3195,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             };
         }
 
+        const char * env_gdn_fp16 = std::getenv("LLAMA_TEA_GDN_FP16");
+        const bool gdn_fp16 = tea_cfg.enabled && cparams.offload_kqv && (env_gdn_fp16 == nullptr || std::atoi(env_gdn_fp16) != 0);
+        const ggml_type type_s_gdn = gdn_fp16 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+
         // sparse attention over a per-token indexer cache, in its own memory type
         return new llama_memory_hybrid_idx(
             /* model             */ *this,
@@ -3203,7 +3210,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* attn_n_swa        */ hparams.n_swa,
             /* attn_swa_type     */ hparams.swa_type,
             /* recurrent_type_k  */ GGML_TYPE_F32,
-            /* recurrent_type_v  */ GGML_TYPE_F32,
+            /* recurrent_type_v  */ type_s_gdn,
             /* recurrent_kv_size */ std::max((uint32_t) 1, cparams.n_seq_max),
             /* n_seq_max         */ cparams.n_seq_max,
             /* n_rs_seq          */ cparams.n_rs_seq,
@@ -3279,8 +3286,11 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
     GGML_ASSERT(!hparams.is_swa_any());
 
     const llama_tea_config tea_cfg = llama_tea_resolve_config(hparams);
+    const uint32_t tea_per_seq_phys = tea_cfg.physical_kv_size(std::max<uint32_t>(cparams.n_ubatch, cparams.n_batch));
     const uint32_t attn_kv_size = tea_cfg.enabled
-        ? std::min<uint32_t>(cparams.n_ctx_seq, tea_cfg.physical_kv_size(std::max<uint32_t>(cparams.n_ubatch, cparams.n_batch)))
+        ? (cparams.kv_unified
+            ? (uint32_t) std::min<uint64_t>(cparams.n_ctx_seq, (uint64_t) tea_per_seq_phys * std::max<uint32_t>(1u, cparams.n_seq_max))
+            : std::min<uint32_t>(cparams.n_ctx_seq, tea_per_seq_phys))
         : cparams.n_ctx_seq;
 
     return new llama_kv_cache(

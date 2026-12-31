@@ -13,20 +13,29 @@ This fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) adds native supp
   - **Unified Balanced PCA-Tree + $L_2$ Ellipsoidal Quantile Routing:** Deterministic 2-step power-iteration principal-axis bisection (`100%` bucket occupancy) + periodic online re-packing every `R = 1,024` tokens.
   - **Embedded GGUF TEA-Natural Salience Tensors:** Loads all 50 `blk.{L}.tea_sal_{norm,fc1,fc2}.{weight,bias}` tensors and `taotern.engram.*` metadata directly from `Taollite-T1-35B-A3B-Q4_K_M-00001-of-00003.gguf`.
 
+- **FP16 Gated DeltaNet Recurrent State CUDA Upgrade (`ggml/src/ggml-cuda/gated_delta_net.{cuh,cu}`):**
+  - Templated `gated_delta_net_cuda` over `(S_in, S_out) ∈ {FP32, FP16}` with FP32 register accumulation, cutting 30-layer GDN state VRAM in half (`5,047.5 MiB` $\to$ `2,647.5 MiB` at `B = 80`, freeing `2.40 GiB`) and halving HBM state bandwidth — unlocking **`B = 80` (`3,132.2 tok/s`)** and up to **`B = 112` (`3,245.6 tok/s`)** on a single 32 GiB RTX 5090!
+
 ## Build & Quick Start
 
 ```bash
-cmake -B build -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target llama-cli llama-server test-tea-memory -j
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="120a" -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target llama-cli llama-server llama-batched-bench test-tea-memory -j
 
 # 1. Run TEA C++ unit tests (anti-monopolization, PCA-Tree, L2 ellipsoid, 100K O(1) invariance)
 ./build/bin/test-tea-memory
 
-# 2. Serve Taollite T1 at 1,048,576-token context on a single 32 GiB GPU
-./build/bin/llama-cli \
+# 2. Serve Taollite T1 (35B-A3B) at 1,048,576-token context on a single 32 GiB GPU
+GGML_CUDA_FORCE_CUBLAS=1 ./build/bin/llama-cli \
   -m /path/to/Taollite-T1-35B-A3B-Q4_K_M-00001-of-00003.gguf \
   -c 1048576 -ngl 99 -fa on -ctk q4_0 -ctv q4_0 \
   -p "Explain how Balanced PCA-Tree eliminates hash hot-bucket overflow."
+
+# 3. Benchmark B=80 concurrent 1M-context sessions on ONE RTX 5090 (3,132 tok/s!)
+GGML_CUDA_FORCE_CUBLAS=1 LLAMA_TEA_CAPACITY=2048 LLAMA_TEA_W_LOCAL=128 \
+  ./build/bin/llama-batched-bench \
+  -m /path/to/Taollite-T1-35B-A3B-Q4_K_M-00001-of-00003.gguf \
+  -c 83886080 -ngl 99 -fa on -np 80 -npp 128 -ntg 128
 ```
 
 ### Environment Variable Overrides
@@ -40,12 +49,15 @@ cmake --build build --target llama-cli llama-server test-tea-memory -j
 | `LLAMA_TEA_N_SINK` | `8` | Tier-1 pinned attention sinks |
 | `LLAMA_TEA_REPACK_INTERVAL` | `1024` | Periodic online PCA-Tree re-packing interval |
 
-## Live RTX 5090 Verification (`Taollite-T1-35B-A3B-Q4_K_M`, CUDA 13.0 SM120)
+## Live RTX 5090 Verification (`Taollite-T1-35B-A3B-Q4_K_M`, CUDA 13.0 `sm_120a`, FP16 GDN + TEA)
 
-| Test Configuration | Logical `-c` | Physical KV Cells | TEA KV VRAM | Total Context (KV+GDN) | Free VRAM (32 GiB) | Prefill Speed | Decode Speed | Recall |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Default Production (`C=8192, W_local=2048`)** | **`1,048,576`** | `12,544` | **`68.91 MiB`** | `134 MiB` | `11,196 MiB` | `209.8 tok/s` (46 tok) | **`212.0 tok/s`** | Clean |
-| **Live 38K Eviction Stress (`C=2048, W_local=512`, 69 repacks)** | **`1,048,576`** | `3,328` (`11.4×` evict) | **`18.28 MiB`** | `84 MiB` | `11,224 MiB` | **`12,580.5 tok/s`** | **`216.1 tok/s`** | **PASS (`TAOTERN-73915`)** |
+| Benchmark Configuration | Concurrency | Logical Context | TEA KV / User | Pure Decode | Combined PP+TG | Recall / Notes |
+| :--- | :---: | ---: | ---: | ---: | ---: | :--- |
+| **Single-User (`B = 1`, Bare, zero SpecDec!)** | **`B = 1`** | **`1,048,576`** | `4K F16` | **`245.30 tok/s`** | — | Exact coherence (`17 × 23 = 391`) |
+| **High-Concurrency (`B = 64`, 1M/user)** | **`B = 64`** | `67,108,864` total | `4K F16` | **`2,890.72 tok/s`** | `4,724.1 tok/s` | `45.2 tok/s` per user |
+| **Flagship Concurrency (`B = 80`, 1M/user)** | **`B = 80`** | **`83,886,080` total** | `4K F16` | **`3,132.24 tok/s`** | **`5,008.65 tok/s`** | **`39.2 tok/s` per user on 1× 5090** |
+| **Max Concurrency (`B = 112`, `Q4_0` KV)** | **`B = 112`** | `117,440,512` total | `4K Q4_0` | **`3,245.60 tok/s`** | — | `112` concurrent streams in 32 GiB |
+| **Live 37.9K Eviction Stress (`69` PCA repacks)** | `B = 1` | **`1,048,576`** | **`18.28 MiB`** | **`216.10 tok/s`** | **`12,580.5 tok/s`** PP | **100% Exact Needle PASS (`TAOTERN-73915`)** |
 
 ## Author
 
