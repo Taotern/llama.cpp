@@ -465,6 +465,13 @@ llama_kv_cache::llama_kv_cache(
 
     const char * LLAMA_KV_CACHE_DEBUG = getenv("LLAMA_KV_CACHE_DEBUG");
     debug = LLAMA_KV_CACHE_DEBUG ? atoi(LLAMA_KV_CACHE_DEBUG) : 0;
+
+    if (!is_indexer && !other) {
+        const llama_tea_config tea_cfg = llama_tea_resolve_config(hparams);
+        if (tea_cfg.enabled) {
+            tea_mgr = std::make_unique<llama_tea_manager>(tea_cfg, kv_size, n_stream);
+        }
+    }
 }
 
 void llama_kv_cache::init_rotation(const char * name_tag) {
@@ -521,6 +528,9 @@ void llama_kv_cache::clear(bool data) {
     for (uint32_t s = 0; s < n_stream; ++s) {
         v_cells[s].reset();
         v_heads[s] = 0;
+        if (tea_mgr) {
+            tea_mgr->clear_stream(s);
+        }
     }
 
     if (data) {
@@ -918,6 +928,33 @@ llama_memory_context_ptr llama_kv_cache::init_update(llama_context * lctx, bool 
 }
 
 llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_ubatch> & ubatches) {
+    // Taotern Engram Attention (TEA) strictly O(1) pre-batch admission & eviction:
+    // If incoming ubatches exceed free physical slots, evict lowest-priority Tier-3 cells
+    // while strictly protecting Tier-1 Sinks and Tier-2 Local Window before slot search.
+    if (tea_mgr && tea_mgr->enabled() && !other) {
+        std::vector<uint32_t>  needed_per_stream(n_stream, 0);
+        std::vector<llama_pos> max_pos_per_stream(n_stream, 0);
+        for (const auto & ubatch : ubatches) {
+            const uint32_t n_seqs_u = n_stream > 1 ? ubatch.n_seqs_unq : 1;
+            const uint32_t n_tok_u  = ubatch.n_tokens / std::max<uint32_t>(1u, n_seqs_u);
+            for (uint32_t s = 0; s < n_seqs_u; ++s) {
+                const auto seq_id = ubatch.seq_id_unq[s];
+                const uint32_t strm = seq_to_stream[seq_id];
+                needed_per_stream[strm] += n_tok_u;
+            }
+            for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
+                const auto seq_id = ubatch.seq_id[i][0];
+                const uint32_t strm = seq_to_stream[seq_id];
+                max_pos_per_stream[strm] = std::max(max_pos_per_stream[strm], ubatch.pos[i]);
+            }
+        }
+        for (uint32_t strm = 0; strm < n_stream; ++strm) {
+            if (needed_per_stream[strm] > 0) {
+                tea_mgr->evict_if_needed(strm, v_cells[strm], v_heads[strm], needed_per_stream[strm], max_pos_per_stream[strm]);
+            }
+        }
+    }
+
     llama_kv_cache::slot_info_vec_t res;
 
     struct state_t {
@@ -1344,6 +1381,13 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
 
             for (int32_t s = 0; s < ubatch.n_seq_id[i]; s++) {
                 cells.seq_add(idx, ubatch.seq_id[i][s]);
+            }
+
+            if (tea_mgr && tea_mgr->enabled()) {
+                const llama_token tok = (ubatch.token && !(ubatch.is_mixed() && ubatch.type[i]))
+                    ? ubatch.token[i]
+                    : LLAMA_TOKEN_NULL;
+                tea_mgr->record_cell(sinfo.strm[s], idx, ubatch.pos[i], tok);
             }
         }
     }

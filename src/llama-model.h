@@ -621,6 +621,13 @@ struct llama_layer {
     struct ggml_tensor * index_q_norm = nullptr;
     struct ggml_tensor * index_k_norm = nullptr;
 
+    // Taotern Engram Attention (TEA) embedded salience head tensors (optional)
+    struct ggml_tensor * tea_sal_norm  = nullptr;
+    struct ggml_tensor * tea_sal_fc1   = nullptr;
+    struct ggml_tensor * tea_sal_fc1_b = nullptr;
+    struct ggml_tensor * tea_sal_fc2   = nullptr;
+    struct ggml_tensor * tea_sal_fc2_b = nullptr;
+
     struct ggml_tensor * hc_attn_norm   = nullptr;
     struct ggml_tensor * hc_attn_down   = nullptr;
     struct ggml_tensor * hc_attn_up     = nullptr;

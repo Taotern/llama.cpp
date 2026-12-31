@@ -10,6 +10,7 @@
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
+#include "llama-tea-memory.h"
 #include "llama-memory-hybrid.h"
 #include "llama-memory-hybrid-iswa.h"
 #include "llama-memory-hybrid-idx.h"
@@ -1837,6 +1838,19 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // per-arch hparams
     load_arch_hparams(ml);
 
+    // Optional Taotern Engram Attention (TEA) strictly O(1) KV configuration metadata
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_ENABLED,          hparams.tea_enabled,          false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_NUM_BUCKETS,      hparams.tea_num_buckets,      false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_WAY_SIZE,         hparams.tea_way_size,         false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_N_PROBES,         hparams.tea_n_probes,         false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_W_LOCAL,          hparams.tea_w_local,          false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_N_SINK,           hparams.tea_n_sink,           false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_B_RES,            hparams.tea_b_res,            false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_W_RES,            hparams.tea_w_res,            false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_REPACK_INTERVAL,  hparams.tea_repack_interval,  false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_NOPE_START,       hparams.tea_nope_start,       false);
+    ml.get_key(LLM_KV_TAOTERN_ENGRAM_ELLIPSOID_LAMBDA, hparams.tea_ellipsoid_lambda, false);
+
     pimpl->n_bytes = ml.n_bytes;
 
     pimpl->desc_str = arch_name() + " " + type_name() + " " + ml.ftype_name();
@@ -3129,6 +3143,21 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
 
     memory_layers layers = get_memory_layers(params, cparams);
 
+    const llama_tea_config tea_cfg = llama_tea_resolve_config(hparams);
+    const uint32_t attn_kv_size = tea_cfg.enabled
+        ? std::min<uint32_t>(cparams.n_ctx_seq, tea_cfg.physical_kv_size(std::max<uint32_t>(cparams.n_ubatch, cparams.n_batch)))
+        : cparams.n_ctx_seq;
+
+    if (tea_cfg.enabled) {
+        LLAMA_LOG_INFO("%s: [TEA] Taotern Engram Attention O(1) KV memory active: logical n_ctx_seq=%u -> physical kv_size=%u (C=%u, B=%u, W=%u, P=%u, W_local=%u, N_sink=%u)\n",
+                __func__, cparams.n_ctx_seq, attn_kv_size,
+                tea_cfg.capacity(), tea_cfg.num_buckets, tea_cfg.way_size, tea_cfg.n_probes,
+                tea_cfg.w_local, tea_cfg.n_sink);
+        // Keep layers.use_idx intact (qwen4exp downcasts to llama_memory_hybrid_idx_context)
+        // while clearing layers.idx so zero O(T) indexer cache memory is allocated.
+        layers.idx = nullptr;
+    }
+
     if (!llm_arch_is_hybrid(arch)) {
         return create_memory_attn(params, cparams, layers);
     }
@@ -3142,7 +3171,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* attn_type_v       */ params.type_v,
             /* attn_v_trans      */ !cparams.flash_attn,
             /* attn_swa_full     */ params.swa_full,
-            /* attn_kv_size      */ cparams.n_ctx_seq,
+            /* attn_kv_size      */ attn_kv_size,
             /* attn_n_ubatch     */ cparams.n_ubatch,
             /* recurrent_type_r  */ GGML_TYPE_F32,
             /* recurrent_type_s  */ GGML_TYPE_F32,
@@ -3170,7 +3199,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* attn_type_k       */ params.type_k,
             /* attn_type_v       */ params.type_v,
             /* attn_v_trans      */ !cparams.flash_attn,
-            /* attn_kv_size      */ cparams.n_ctx_seq,
+            /* attn_kv_size      */ attn_kv_size,
             /* attn_n_swa        */ hparams.n_swa,
             /* attn_swa_type     */ hparams.swa_type,
             /* recurrent_type_k  */ GGML_TYPE_F32,
@@ -3194,7 +3223,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
         /* attn_type_k       */ params.type_k,
         /* attn_type_v       */ params.type_v,
         /* attn_v_trans      */ !cparams.flash_attn,
-        /* attn_kv_size      */ cparams.n_ctx_seq,
+        /* attn_kv_size      */ attn_kv_size,
         /* attn_n_swa        */ hparams.n_swa,
         /* attn_swa_type     */ hparams.swa_type,
         /* recurrent_type_k  */ GGML_TYPE_F32,
@@ -3249,6 +3278,11 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
 
     GGML_ASSERT(!hparams.is_swa_any());
 
+    const llama_tea_config tea_cfg = llama_tea_resolve_config(hparams);
+    const uint32_t attn_kv_size = tea_cfg.enabled
+        ? std::min<uint32_t>(cparams.n_ctx_seq, tea_cfg.physical_kv_size(std::max<uint32_t>(cparams.n_ubatch, cparams.n_batch)))
+        : cparams.n_ctx_seq;
+
     return new llama_kv_cache(
             *this,
             params.no_alloc,
@@ -3258,7 +3292,7 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
             !cparams.flash_attn,
             cparams.offload_kqv,
             cparams.kv_unified,
-            cparams.n_ctx_seq,
+            attn_kv_size,
             cparams.n_seq_max,
             hparams.n_swa,
             hparams.swa_type,

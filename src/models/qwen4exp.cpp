@@ -2,6 +2,7 @@
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
+#include "llama-tea-memory.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -316,6 +317,14 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
             layer.index_k_proj = create_tensor(tn(LLM_TENSOR_INDEXER_K_PROJ, "weight", il), { n_embd, idx_dim }, flags);
             layer.index_q_norm = create_tensor(tn(LLM_TENSOR_INDEXER_Q_NORM, "weight", il), { idx_dim }, flags);
             layer.index_k_norm = create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM, "weight", il), { idx_dim }, flags);
+
+            // Optional embedded Taotern Engram Attention (TEA-Natural) salience head tensors
+            const int tea_flags = flags | TENSOR_NOT_REQUIRED;
+            layer.tea_sal_norm  = create_tensor(tn(LLM_TENSOR_TEA_SAL_NORM, "weight", il), { n_embd }, tea_flags);
+            layer.tea_sal_fc1   = create_tensor(tn(LLM_TENSOR_TEA_SAL_FC1,  "weight", il), { n_embd, 128 }, tea_flags);
+            layer.tea_sal_fc1_b = create_tensor(tn(LLM_TENSOR_TEA_SAL_FC1,  "bias",   il), { 128 }, tea_flags);
+            layer.tea_sal_fc2   = create_tensor(tn(LLM_TENSOR_TEA_SAL_FC2,  "weight", il), { 128, n_head_kv }, tea_flags);
+            layer.tea_sal_fc2_b = create_tensor(tn(LLM_TENSOR_TEA_SAL_FC2,  "bias",   il), { n_head_kv }, tea_flags);
         } else {
             create_merged(LLM_TENSOR_ATTN_QKV_GATE, LLM_TENSOR_ATTN_QKV, LLM_TENSOR_ATTN_GATE, n_embd, key_dim * 2 + value_dim, value_dim,
                     layer.wqkv_z, layer.wqkv, layer.wqkv_gate);
@@ -388,6 +397,14 @@ llama_model::memory_layers llama_model_qwen4exp::get_memory_layers(const llama_m
         if (res.idx) {
             res.idx = [this](uint32_t il) { return il >= hparams.n_layer(); };
         }
+    }
+
+    if (llama_tea_resolve_config(hparams).enabled) {
+        // TEA strictly O(1) mode clears the O(T) QSA indexer filter (zero indexer alloc)
+        // while keeping use_idx=true so llama_memory_hybrid_idx_context remains valid.
+        res.idx     = nullptr;
+        res.use_idx = true;
+        return res;
     }
 
     // a null idx filter means the GGUF has no indexer tensors

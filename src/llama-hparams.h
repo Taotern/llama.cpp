@@ -372,6 +372,19 @@ struct llama_hparams {
     uint32_t indexer_block_size  = 0;
     uint32_t indexer_local_blocks = 0;
 
+    // Taotern Engram Attention (TEA) — Strictly O(1) Set-Associative Envelope KV Memory
+    bool     tea_enabled          = false;
+    uint32_t tea_num_buckets      = 512;
+    uint32_t tea_way_size         = 16;
+    uint32_t tea_n_probes         = 64;
+    uint32_t tea_w_local          = 2048;
+    uint32_t tea_n_sink           = 8;
+    uint32_t tea_b_res            = 64;
+    uint32_t tea_w_res            = 16;
+    uint32_t tea_repack_interval  = 1024;
+    uint32_t tea_nope_start       = 64;
+    float    tea_ellipsoid_lambda = 1.5f;
+
     // Indexer is "full" (1) or "shared" (0)
     // Shared indexers reuse top-k from previous full layer
     std::array<uint32_t, LLAMA_MAX_LAYERS> is_indexer_full_impl;

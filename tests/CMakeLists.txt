@@ -466,3 +466,7 @@ if (TARGET gguf-model-data)
     target_link_libraries(test-export-graph-ops PRIVATE gguf-model-data)
     target_compile_definitions(test-export-graph-ops PRIVATE LLAMA_HF_FETCH)
 endif()
+
+# Taotern Engram Attention (TEA) strictly O(1) KV memory unit tests
+llama_build_and_test(test-tea-memory.cpp LABEL "main behavior" LINK llama)
+target_include_directories(test-tea-memory PRIVATE ${CMAKE_SOURCE_DIR}/src)

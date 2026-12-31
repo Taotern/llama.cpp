@@ -4,6 +4,7 @@
 #include "llama-graph.h"
 #include "llama-kv-cells.h"
 #include "llama-memory.h"
+#include "llama-tea-memory.h"
 
 #include <memory>
 #include <set>
@@ -382,6 +383,9 @@ private:
 
     // model layer id -> KV cache layer id
     std::unordered_map<int32_t, int32_t> map_layer_ids;
+
+    // Taotern Engram Attention (TEA) strictly O(1) eviction & PCA-Tree manager
+    std::unique_ptr<llama_tea_manager> tea_mgr;
 
     size_t total_size() const;
 
