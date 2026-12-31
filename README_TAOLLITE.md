@@ -31,7 +31,15 @@ GGML_CUDA_FORCE_CUBLAS=1 ./build/bin/llama-cli \
   -c 1048576 -ngl 99 -fa on -ctk q4_0 -ctv q4_0 \
   -p "Explain how Balanced PCA-Tree eliminates hash hot-bucket overflow."
 
-# 3. Benchmark B=80 concurrent 1M-context sessions on ONE RTX 5090 (3,132 tok/s!)
+# 3. High-concurrency HTTP server (B=80 @ 2,292 tok/s in llama-throughput-lab, 83.88M total ctx on 1× RTX 5090!)
+GGML_CUDA_FORCE_CUBLAS=1 LLAMA_TEA_CAPACITY=2048 LLAMA_TEA_W_LOCAL=128 \
+  ./build/bin/llama-server \
+  -m /path/to/Taollite-T1-35B-A3B-Q4_K_M.gguf \
+  -ngl 99 -fa on -kvu --ctx-size 83886080 --parallel 80 \
+  --batch-size 2048 --ubatch-size 512 \
+  --cache-ram 0 --no-cache-prompt --ctx-checkpoints 0 --no-cache-idle-slots --threads-http 80
+
+# 4. Raw engine benchmark via llama-batched-bench (B=80 @ 3,132 tok/s!)
 GGML_CUDA_FORCE_CUBLAS=1 LLAMA_TEA_CAPACITY=2048 LLAMA_TEA_W_LOCAL=128 \
   ./build/bin/llama-batched-bench \
   -m /path/to/Taollite-T1-35B-A3B-Q4_K_M.gguf \
@@ -53,10 +61,10 @@ GGML_CUDA_FORCE_CUBLAS=1 LLAMA_TEA_CAPACITY=2048 LLAMA_TEA_W_LOCAL=128 \
 
 | Benchmark Configuration | Concurrency | Logical Context | TEA KV / User | Pure Decode | Combined PP+TG | Recall / Notes |
 | :--- | :---: | ---: | ---: | ---: | ---: | :--- |
-| **Single-User (`B = 1`, Bare, zero SpecDec!)** | **`B = 1`** | **`1,048,576`** | `4K F16` | **`245.30 tok/s`** | — | Exact coherence (`17 × 23 = 391`) |
-| **High-Concurrency (`B = 64`, 1M/user)** | **`B = 64`** | `67,108,864` total | `4K F16` | **`2,890.72 tok/s`** | `4,724.1 tok/s` | `45.2 tok/s` per user |
-| **Flagship Concurrency (`B = 80`, 1M/user)** | **`B = 80`** | **`83,886,080` total** | `4K F16` | **`3,132.24 tok/s`** | **`5,008.65 tok/s`** | **`39.2 tok/s` per user on 1× 5090** |
-| **Max Concurrency (`B = 112`, `Q4_0` KV)** | **`B = 112`** | `117,440,512` total | `4K Q4_0` | **`3,245.60 tok/s`** | — | `112` concurrent streams in 32 GiB |
+| **Single-User (`B = 1`, Bare, zero SpecDec!)** | **`B = 1`** | **`1,048,576`** | `4K F16` | **`223.20 tok/s`** HTTP (`245.3` CLI) | — | `llama-throughput-lab` (`17 × 23 = 391`) |
+| **High-Concurrency (`B = 64`, 1M/user)** | **`B = 64`** | `67,108,864` total | `4K F16` | **`2,140.82 tok/s`** HTTP (`2,890.7` bench) | `4,724.1 tok/s` | `35.0 tok/s` HTTP / `45.2` bench per user |
+| **Flagship Concurrency (`B = 80`, 1M/user)** | **`B = 80`** | **`83,886,080` total** | `4K F16` | **`2,291.88 tok/s`** HTTP (`3,132.2` bench) | **`5,008.65 tok/s`** | `29.2 tok/s` HTTP / `39.2` bench per user |
+| **Max Concurrency (`B = 112`, `Q4_0` KV)** | **`B = 112`** | **`117,440,512` total** | `4K Q4_0` | **`2,491.34 tok/s`** HTTP (`3,245.6` bench) | — | `112` concurrent 1M streams in 32 GiB |
 | **Live 37.9K Eviction Stress (`69` PCA repacks)** | `B = 1` | **`1,048,576`** | **`18.28 MiB`** | **`216.10 tok/s`** | **`12,580.5 tok/s`** PP | **100% Exact Needle PASS (`TAOTERN-73915`)** |
 
 ## Author
