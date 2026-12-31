@@ -11,7 +11,7 @@ This fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) adds native supp
   - **Three-Tier Hierarchy:** Pinned Tier-1 Attention Sinks (`pos < N_sink`), exact deduplicated Tier-2 Local Window (`W_local`), and elastic Tier-3 Set-Associative Bank ($C = B\cdot W$).
   - **Decoupled Diversity-Floor Admission:** Protects Top-$W_{\text{res}}$ per coarse semantic region alongside global Top-$K$ dominance (anti-monopolization guarantee).
   - **Unified Balanced PCA-Tree + $L_2$ Ellipsoidal Quantile Routing:** Deterministic 2-step power-iteration principal-axis bisection (`100%` bucket occupancy) + periodic online re-packing every `R = 1,024` tokens.
-  - **Embedded GGUF TEA-Natural Salience Tensors:** Loads all 50 `blk.{L}.tea_sal_{norm,fc1,fc2}.{weight,bias}` tensors and `taotern.engram.*` metadata directly from `Taollite-T1-35B-A3B-Q4_K_M-00001-of-00003.gguf`.
+  - **Embedded GGUF TEA-Natural Salience Tensors:** Loads all 50 `blk.{L}.tea_sal_{norm,fc1,fc2}.{weight,bias}` tensors and `taotern.engram.*` metadata directly from the single self-contained `31 GB` file `Taollite-T1-35B-A3B-Q4_K_M.gguf`.
 
 - **FP16 Gated DeltaNet Recurrent State CUDA Upgrade (`ggml/src/ggml-cuda/gated_delta_net.{cuh,cu}`):**
   - Templated `gated_delta_net_cuda` over `(S_in, S_out) ∈ {FP32, FP16}` with FP32 register accumulation, cutting 30-layer GDN state VRAM in half (`5,047.5 MiB` $\to$ `2,647.5 MiB` at `B = 80`, freeing `2.40 GiB`) and halving HBM state bandwidth — unlocking **`B = 80` (`3,132.2 tok/s`)** and up to **`B = 112` (`3,245.6 tok/s`)** on a single 32 GiB RTX 5090!
@@ -27,14 +27,14 @@ cmake --build build --target llama-cli llama-server llama-batched-bench test-tea
 
 # 2. Serve Taollite T1 (35B-A3B) at 1,048,576-token context on a single 32 GiB GPU
 GGML_CUDA_FORCE_CUBLAS=1 ./build/bin/llama-cli \
-  -m /path/to/Taollite-T1-35B-A3B-Q4_K_M-00001-of-00003.gguf \
+  -m /path/to/Taollite-T1-35B-A3B-Q4_K_M.gguf \
   -c 1048576 -ngl 99 -fa on -ctk q4_0 -ctv q4_0 \
   -p "Explain how Balanced PCA-Tree eliminates hash hot-bucket overflow."
 
 # 3. Benchmark B=80 concurrent 1M-context sessions on ONE RTX 5090 (3,132 tok/s!)
 GGML_CUDA_FORCE_CUBLAS=1 LLAMA_TEA_CAPACITY=2048 LLAMA_TEA_W_LOCAL=128 \
   ./build/bin/llama-batched-bench \
-  -m /path/to/Taollite-T1-35B-A3B-Q4_K_M-00001-of-00003.gguf \
+  -m /path/to/Taollite-T1-35B-A3B-Q4_K_M.gguf \
   -c 83886080 -ngl 99 -fa on -np 80 -npp 128 -ntg 128
 ```
 
